@@ -1,0 +1,43 @@
+# Secrets / environment — never commit real values (keep .env.example).
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+
+# Go build/module caches and binaries
+backend/.gocache/
+backend/.gomodcache/
+*.exe
+
+# Node / Next.js
+node_modules/
+.next/
+
+# Python caches (depr-nolongerused/)
+__pycache__/
+*.pyc
+
+# TypeScript incremental build state
+*.tsbuildinfo
+
+# Local-only folders: dead code and large third-party test fixtures
+# (saved Google Sheets exports, downloaded .xlsx, scraped data dumps).
+depr-nolongerused/
+failed-to-parse-examples/
+
+# Claude Code local settings (machine-specific permissions)
+.claude/settings.local.json
+
+# Internal docs kept out of the public repo
+API.md
+PRODUCT.md
+backend/API.md
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.log

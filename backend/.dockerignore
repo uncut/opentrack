@@ -1,0 +1,14 @@
+# The Dockerfile does `COPY . .`; keep caches, secrets, and VCS metadata out of
+# the build context (smaller, faster builds and no secret leaking into layers).
+.git
+.gitignore
+.gocache/
+.gomodcache/
+*.exe
+.env
+.env.*
+Dockerfile
+.dockerignore
+README.md
+API.md
+nginx/

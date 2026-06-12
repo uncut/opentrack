@@ -1,0 +1,10 @@
+.gocache/
+.gomodcache/
+*.exe
+
+# Secrets — never commit
+.env
+.env.*
+*.pem
+*.key
+
