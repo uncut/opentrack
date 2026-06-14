@@ -12,14 +12,18 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
-var headerKeywords = []string{"era", "name", "notes", "tracklist", "project", "title", "release", "show", "location", "credited", "artist", "producer", "engineer", "duration", "category", "length", "date", "type", "portion", "quality", "available", "availability", "availablitity", "streaming", "link", "links", "source", "status"}
+var headerKeywords = []string{"era", "name", "notes", "tracklist", "project", "title", "release", "show", "location", "credited", "artist", "feature", "producer", "engineer", "duration", "category", "length", "date", "type", "portion", "quality", "available", "availability", "availablitity", "streaming", "link", "links", "source", "status"}
 
 // Compiled once at package init; several run per cell over untrusted input.
 var (
 	wsCollapseRE    = regexp.MustCompile(`\s+`)
 	parentheticalRE = regexp.MustCompile(`\([^)]*\)`)
+	nameCreditRE    = regexp.MustCompile(`\(([^()]*)\)`)
+	creditNameSepRE = regexp.MustCompile(`(?i)\s*(?:,|&|\band\b|\bx\b)\s*`)
+	altTitleSepRE   = regexp.MustCompile(`\s*,\s*`)
 	nonAlnumRunRE   = regexp.MustCompile(`[^a-z0-9]+`)
 	intDotZeroRE    = regexp.MustCompile(`^-?\d+\.0$`)
 	sectionStatsRE  = regexp.MustCompile(`^\d+\s+(tracks|songs|leaks|tracklists).*`)
@@ -52,6 +56,7 @@ var fieldAliases = []struct {
 	{"streaming", []string{"streaming", "in circulation", "finished"}},
 	{"platform", []string{"platform"}},
 	{"artist", []string{"artist", "artists", "credited artist"}},
+	{"featured_artist", []string{"feature", "features", "featured artist", "featured artists", "feat", "featuring"}},
 	{"producer", []string{"producer", "producers"}},
 	{"engineer", []string{"engineer", "engineers"}},
 	{"price", []string{"price"}},
@@ -538,6 +543,7 @@ func fillDerivedFields(fields ParsedEntry, eraFallback string) {
 	if blankField(fields["name"]) && !blankField(fields["tracklist"]) {
 		fields["name"] = summarizeName(fmt.Sprint(fields["tracklist"]))
 	}
+	fillInlineCredits(fields)
 	if blankField(fields["era"]) {
 		for _, key := range []string{"rec_era", "rel_era"} {
 			if !blankField(fields[key]) {
@@ -549,6 +555,179 @@ func fillDerivedFields(fields ParsedEntry, eraFallback string) {
 	if blankField(fields["era"]) && strings.TrimSpace(eraFallback) != "" && eraFallback != "Sheet" {
 		fields["era"] = eraFallback
 	}
+}
+
+func fillInlineCredits(fields ParsedEntry) {
+	name, ok := fields["name"].(string)
+	if !ok {
+		return
+	}
+	name = strings.TrimSpace(name)
+	if name == "" || !hasInlineCredit(name) {
+		return
+	}
+	if artist, title, ok := splitLeadingArtist(name); ok {
+		if blankField(fields["artist"]) {
+			fields["artist"] = artist
+		}
+		name = title
+	}
+	cleanedName, featuredArtists, producers, alternateTitles := extractInlineCredits(name)
+	if cleanedName != "" {
+		fields["name"] = cleanedName
+	}
+	if len(featuredArtists) > 0 && blankField(fields["featured_artist"]) {
+		fields["featured_artist"] = featuredArtists
+	}
+	if len(producers) > 0 && blankField(fields["producer"]) {
+		fields["producer"] = producers
+	}
+	if len(alternateTitles) > 0 && blankField(fields["alternate_titles"]) {
+		fields["alternate_titles"] = alternateTitles
+	}
+}
+
+func hasInlineCredit(value string) bool {
+	for _, match := range nameCreditRE.FindAllStringSubmatch(value, -1) {
+		if len(match) < 2 {
+			continue
+		}
+		if _, _, ok := parseCreditLabel(match[1]); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func splitLeadingArtist(value string) (artist, title string, ok bool) {
+	for _, sep := range []string{" – ", " — ", " - "} {
+		before, after, found := strings.Cut(value, sep)
+		if !found {
+			continue
+		}
+		before = strings.TrimSpace(before)
+		after = strings.TrimSpace(after)
+		if plausibleLeadingArtist(before) && after != "" {
+			return before, after, true
+		}
+	}
+	return "", value, false
+}
+
+func plausibleLeadingArtist(value string) bool {
+	if value == "" || len([]rune(value)) > 80 {
+		return false
+	}
+	if strings.ContainsAny(value, "\n()[]") {
+		return false
+	}
+	return len(strings.Fields(value)) <= 8
+}
+
+func extractInlineCredits(value string) (string, []string, []string, []string) {
+	matches := nameCreditRE.FindAllStringSubmatchIndex(value, -1)
+	if len(matches) == 0 {
+		return strings.TrimSpace(value), nil, nil, nil
+	}
+	var b strings.Builder
+	last := 0
+	featuredArtists := []string{}
+	producers := []string{}
+	alternateTitles := []string{}
+	for _, match := range matches {
+		if len(match) < 4 {
+			continue
+		}
+		content := value[match[2]:match[3]]
+		kind, names, ok := parseCreditLabel(content)
+		if ok {
+			switch kind {
+			case "featured_artist":
+				featuredArtists = append(featuredArtists, splitCreditNames(names)...)
+			case "producer":
+				producers = append(producers, splitCreditNames(names)...)
+			}
+		} else {
+			alternateTitles = append(alternateTitles, splitAlternateTitles(content)...)
+		}
+		b.WriteString(value[last:match[0]])
+		last = match[1]
+	}
+	if last == 0 {
+		return strings.TrimSpace(value), nil, nil, nil
+	}
+	b.WriteString(value[last:])
+	cleaned := strings.TrimSpace(wsCollapseRE.ReplaceAllString(b.String(), " "))
+	return cleaned, dedupe(featuredArtists), dedupe(producers), dedupe(alternateTitles)
+}
+
+func parseCreditLabel(value string) (kind, names string, ok bool) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "", "", false
+	}
+	for _, label := range []string{"featured artists", "featured artist", "featuring", "feat.", "feat", "ft.", "ft", "with.", "with", "w/"} {
+		if rest, ok := stripCreditLabel(value, label); ok {
+			return "featured_artist", rest, rest != ""
+		}
+	}
+	for _, label := range []string{"produced by", "production by", "producers", "producer", "prod. by", "prod by", "prod.", "prod"} {
+		if rest, ok := stripCreditLabel(value, label); ok {
+			return "producer", rest, rest != ""
+		}
+	}
+	return "", "", false
+}
+
+func stripCreditLabel(value, label string) (string, bool) {
+	lowered := strings.ToLower(value)
+	if !strings.HasPrefix(lowered, label) {
+		return "", false
+	}
+	rest := value[len(label):]
+	if rest == "" {
+		return "", false
+	}
+	first, _ := utf8.DecodeRuneInString(rest)
+	if first != utf8.RuneError && !isCreditLabelSeparator(first) {
+		return "", false
+	}
+	rest = strings.TrimLeft(rest, " \t\r\n:.-–—")
+	return strings.TrimSpace(rest), true
+}
+
+func isCreditLabelSeparator(r rune) bool {
+	return r == ' ' || r == '\t' || r == '\r' || r == '\n' || r == ':' || r == '.' || r == '-' || r == '–' || r == '—'
+}
+
+func splitCreditNames(value string) []string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil
+	}
+	parts := []string{}
+	for _, part := range creditNameSepRE.Split(value, -1) {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			parts = append(parts, part)
+		}
+	}
+	return parts
+}
+
+func splitAlternateTitles(value string) []string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil
+	}
+	parts := []string{}
+	for _, part := range altTitleSepRE.Split(value, -1) {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			parts = append(parts, part)
+		}
+	}
+	return parts
 }
 
 func blankField(value any) bool {

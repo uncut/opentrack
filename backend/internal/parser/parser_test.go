@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -69,6 +70,80 @@ func TestParseSheetCanonicalFields(t *testing.T) {
 	}
 	if links, ok := entry["links"].([]string); !ok || len(links) != 2 || links[0] != "https://mirror.example/file" || links[1] != "https://example.com/file" {
 		t.Fatalf("links = %#v", entry["links"])
+	}
+}
+
+func TestParseSheetDerivesInlineCreditsFromName(t *testing.T) {
+	originalName := "Future – Chrome Heart Cross (feat. Gunna) (prod. Wheezy) (Birkin Bags & G Wagons, Chrome Heart Goggles)"
+	sheet := Sheet{
+		Name: "Unreleased",
+		Rows: [][]Cell{
+			{{Value: "Era"}, {Value: "Name"}, {Value: "Quality"}},
+			{{Value: "Mixtape Pluto"}, {Value: originalName}, {Value: "CDQ"}},
+		},
+	}
+	parsed := ParseSheet(sheet)
+	if parsed.EntryCount != 1 {
+		t.Fatalf("entry count = %d", parsed.EntryCount)
+	}
+	entry := parsed.Entries[0]
+	wantName := "Chrome Heart Cross"
+	if entry["name"] != wantName {
+		t.Fatalf("name = %#v, want %q", entry["name"], wantName)
+	}
+	if entry["artist"] != "Future" {
+		t.Fatalf("artist = %#v", entry["artist"])
+	}
+	if got, ok := entry["featured_artist"].([]string); !ok || !slices.Equal(got, []string{"Gunna"}) {
+		t.Fatalf("featured_artist = %#v", entry["featured_artist"])
+	}
+	if got, ok := entry["producer"].([]string); !ok || !slices.Equal(got, []string{"Wheezy"}) {
+		t.Fatalf("producer = %#v", entry["producer"])
+	}
+	if got, ok := entry["alternate_titles"].([]string); !ok || !slices.Equal(got, []string{"Birkin Bags & G Wagons", "Chrome Heart Goggles"}) {
+		t.Fatalf("alternate_titles = %#v", entry["alternate_titles"])
+	}
+	if raw, ok := entry["raw"].(map[string]any); !ok || raw["Name"] != originalName {
+		t.Fatalf("raw name = %#v", entry["raw"])
+	}
+}
+
+func TestParseSheetDerivesWithCreditAsFeature(t *testing.T) {
+	sheet := Sheet{
+		Name: "Unreleased",
+		Rows: [][]Cell{
+			{{Value: "Era"}, {Value: "Name"}, {Value: "Quality"}},
+			{{Value: "Mixtape Pluto"}, {Value: "Future - Chrome Heart Cross (with. Gunna) (prod. Wheezy)"}, {Value: "CDQ"}},
+		},
+	}
+	parsed := ParseSheet(sheet)
+	if parsed.EntryCount != 1 {
+		t.Fatalf("entry count = %d", parsed.EntryCount)
+	}
+	entry := parsed.Entries[0]
+	if entry["name"] != "Chrome Heart Cross" || entry["artist"] != "Future" {
+		t.Fatalf("entry = %#v", entry)
+	}
+	if got, ok := entry["featured_artist"].([]string); !ok || !slices.Equal(got, []string{"Gunna"}) {
+		t.Fatalf("featured_artist = %#v", entry["featured_artist"])
+	}
+}
+
+func TestParseSheetFeaturesColumnAlias(t *testing.T) {
+	sheet := Sheet{
+		Name: "Unreleased",
+		Rows: [][]Cell{
+			{{Value: "Era"}, {Value: "Name"}, {Value: "Features"}, {Value: "Producers"}},
+			{{Value: "Album"}, {Value: "Song"}, {Value: "Gunna"}, {Value: "Wheezy"}},
+		},
+	}
+	parsed := ParseSheet(sheet)
+	if parsed.EntryCount != 1 {
+		t.Fatalf("entry count = %d", parsed.EntryCount)
+	}
+	entry := parsed.Entries[0]
+	if entry["featured_artist"] != "Gunna" || entry["producer"] != "Wheezy" {
+		t.Fatalf("entry = %#v", entry)
 	}
 }
 
