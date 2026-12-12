@@ -21,11 +21,15 @@ type htmlTabRef struct {
 // sheets while keeping regex work over untrusted input bounded.
 const maxHTMLBytes = 32 << 20
 
+// Google wraps continuation tables in div.grid-chunk. Capture the wrapper
+// separately so a plain waffle table still starts a new sheet.
+const gridChunkPrefix = `(<div\b[^>]*\sclass="(?:[^"]*\s)?grid-chunk(?:\s[^"]*)?"[^>]*>\s*)?`
+
 // Patterns are compiled once at package init rather than per call (some were
 // previously recompiled per table cell over untrusted, unbounded input).
 var (
 	titleRE     = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
-	waffleTblRE = regexp.MustCompile(`(?is)<table\b[^>]*class="[^"]*\bwaffle\b[^"]*"[^>]*>(.*?)</table>`)
+	waffleTblRE = regexp.MustCompile(`(?is)` + gridChunkPrefix + `<table\b[^>]*class="[^"]*\bwaffle\b[^"]*"[^>]*>(.*?)</table>`)
 	trRE        = regexp.MustCompile(`(?is)<tr\b[^>]*>(.*?)</tr>`)
 	cellRE      = regexp.MustCompile(`(?is)<(td|th)\b([^>]*)>(.*?)</(?:td|th)>`)
 	anchorRE    = regexp.MustCompile(`(?is)<a\b[^>]*href="([^"]+)"`)
@@ -103,9 +107,14 @@ func readHTMLBytes(ctx context.Context, client *http.Client, data []byte, fetchT
 
 func parseWaffleTables(text string) [][][]Cell {
 	out := [][][]Cell{}
+	var rows [][]Cell
 	for _, tableMatch := range waffleTblRE.FindAllStringSubmatch(text, -1) {
-		rows := [][]Cell{}
-		for _, rowMatch := range trRE.FindAllStringSubmatch(tableMatch[1], -1) {
+		chunk, tableBody := tableMatch[1], tableMatch[2]
+		if chunk == "" && len(rows) > 0 {
+			out = append(out, rows)
+			rows = nil
+		}
+		for _, rowMatch := range trRE.FindAllStringSubmatch(tableBody, -1) {
 			row := []Cell{}
 			for _, cellMatch := range cellRE.FindAllStringSubmatch(rowMatch[1], -1) {
 				tag, attrs, body := strings.ToLower(cellMatch[1]), cellMatch[2], cellMatch[3]
@@ -133,9 +142,9 @@ func parseWaffleTables(text string) [][][]Cell {
 				rows = append(rows, row)
 			}
 		}
-		if len(rows) > 0 {
-			out = append(out, rows)
-		}
+	}
+	if len(rows) > 0 {
+		out = append(out, rows)
 	}
 	return out
 }

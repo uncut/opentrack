@@ -53,3 +53,61 @@ items.push({name: "Bad", pageUrl: "` + srv.URL + `/bad", gid: "2"});
 		t.Fatalf("sheets = %#v", sheets)
 	}
 }
+
+func TestReadHTMLBytesKeepsGridChunksInTheirTab(t *testing.T) {
+	const chunked = `<table class="waffle no-grid">
+		<tr><th>1</th><td>Era</td><td>Name</td><td>Link</td></tr>
+		<tr><th>2</th><td>Early</td><td>First</td><td></td></tr>
+	</table>
+	<div class="grid-chunk" style="contain-intrinsic-size: auto none auto 100px">
+		<table class="waffle no-grid"><colgroup></colgroup>
+			<tr><th>3</th><td></td><td>Second</td><td><a href="https://example.org/song">Listen</a></td></tr>
+		</table>
+	</div>
+	<div class="grid-chunk"><table class="waffle">
+		<tr><th>4</th><td>Late</td><td>Third</td><td></td></tr>
+	</table></div>`
+	const parent = `<script>
+		items.push({name: "Unreleased", pageUrl: "https://example.org/sheet?gid=1"});
+		items.push({name: "Released", pageUrl: "https://example.org/sheet?gid=2"});
+	</script>`
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Query().Get("gid") == "1" {
+			return textResponse(http.StatusOK, chunked), nil
+		}
+		return textResponse(http.StatusOK, googleHTMLTable()), nil
+	})}
+	sheets, err := ReadHTMLBytes(context.Background(), client, []byte(parent))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sheets) != 2 || sheets[0].Name != "Unreleased" || sheets[1].Name != "Released" {
+		t.Fatalf("unexpected sheets: %#v", sheets)
+	}
+	parsed := ParseSheet(sheets[0])
+	if parsed.EntryCount != 3 || parsed.Entries[0]["name"] != "First" || parsed.Entries[2]["name"] != "Third" {
+		t.Fatalf("unexpected entries: %#v", parsed.Entries)
+	}
+	second := parsed.Entries[1]
+	if second["name"] != "Second" || second["era"] != "Early" || second["row_number"] != 3 {
+		t.Fatalf("first entry in continuation: %#v", second)
+	}
+	if got := sheets[0].Rows[2][2].Hyperlink; got != "https://example.org/song" {
+		t.Fatalf("continuation link = %q", got)
+	}
+}
+
+func TestReadHTMLBytesKeepsIndependentTablesSeparate(t *testing.T) {
+	html := `<title>Catalog</title>
+		<table class="waffle"><tr><td>First</td></tr></table>
+		<div class="grid-chunk visible"><table class="waffle"><tr><td>More</td></tr></table></div>
+		<div class="ritz grid-container"><table class="waffle"><tr><td>Second</td></tr></table></div>`
+	sheets, err := ReadHTMLBytes(context.Background(), nil, []byte(html))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sheets) != 2 || sheets[0].Name != "Catalog 1" || sheets[1].Name != "Catalog 2" ||
+		len(sheets[0].Rows) != 2 || len(sheets[1].Rows) != 1 || sheets[1].Rows[0][0].Value != "Second" {
+		t.Fatalf("unexpected sheets: %#v", sheets)
+	}
+}
